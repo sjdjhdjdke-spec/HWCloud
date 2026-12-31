@@ -1,26 +1,127 @@
-const express=require('express'),session=require('express-session'),helmet=require('helmet'),rateLimit=require('express-rate-limit'),bcrypt=require('bcryptjs'),Database=require('better-sqlite3'),crypto=require('crypto'),path=require('path');
-const app=express(),db=new Database(process.env.DATABASE_PATH||'./keys.sqlite');
+const express = require('express');
+const session = require('express-session');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const bcrypt = require('bcryptjs');
+const Database = require('better-sqlite3');
+const crypto = require('crypto');
+const path = require('path');
+
+const app = express();
+const db = new Database(process.env.DATABASE_PATH || './keys.sqlite');
 db.pragma('journal_mode = WAL');
-db.exec(`CREATE TABLE IF NOT EXISTS admins(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS license_keys(id INTEGER PRIMARY KEY,key_value TEXT UNIQUE NOT NULL,duration_days INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL,expires_at TEXT,device_id TEXT,note TEXT DEFAULT '');`);
-const username=process.env.ADMIN_USERNAME||'admin',password=process.env.ADMIN_PASSWORD;
-if(!password){console.error('ADMIN_PASSWORD is required');process.exit(1)}
-const existingAdmin=db.prepare('SELECT id FROM admins ORDER BY id LIMIT 1').get();
-if(existingAdmin){db.prepare('UPDATE admins SET username=?,password_hash=? WHERE id=?').run(username,bcrypt.hashSync(password,12),existingAdmin.id)}else{db.prepare('INSERT INTO admins(username,password_hash) VALUES(?,?)').run(username,bcrypt.hashSync(password,12))}
-app.set('trust proxy',1); // Render terminates HTTPS at its proxy; trust it so secure session cookies are issued.
-app.use(helmet({contentSecurityPolicy:false}));app.use(express.json({limit:'20kb'}));
-app.use(session({secret:process.env.SESSION_SECRET||'dev-secret-change-this',resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:28800000}}));
-app.use('/api/login',rateLimit({windowMs:900000,limit:8}));
-const auth=(q,s,n)=>q.session.admin?n():s.status(401).json({error:'Please log in again'});
-app.post('/api/login',(q,s)=>{const a=db.prepare('SELECT * FROM admins WHERE username=?').get(q.body.username||'');if(!a||!bcrypt.compareSync(q.body.password||'',a.password_hash))return s.status(401).json({error:'Wrong username or password'});q.session.regenerate(e=>{if(e)return s.status(500).json({error:'Login failed'});q.session.admin={id:a.id,username:a.username};s.json({username:a.username})})});
-app.post('/api/logout',auth,(q,s)=>q.session.destroy(()=>s.json({ok:true})));
-app.get('/api/me',auth,(q,s)=>s.json(q.session.admin));
-app.get('/api/stats',auth,(q,s)=>s.json({total:db.prepare('SELECT count(*) n FROM license_keys').get().n,active:db.prepare("SELECT count(*) n FROM license_keys WHERE status='ACTIVE'").get().n,blocked:db.prepare("SELECT count(*) n FROM license_keys WHERE status='BLOCKED'").get().n,expired:db.prepare("SELECT count(*) n FROM license_keys WHERE status='ACTIVE' AND expires_at IS NOT NULL AND expires_at<?").get(new Date().toISOString()).n}));
-app.get('/api/keys',auth,(q,s)=>{const x='%'+String(q.query.q||'').slice(0,100)+'%';s.json(db.prepare('SELECT * FROM license_keys WHERE key_value LIKE ? OR note LIKE ? ORDER BY id DESC LIMIT 500').all(x,x))});
-app.post('/api/keys',auth,(q,s)=>{const d=Number(q.body.duration),c=Math.max(1,Math.min(100,Number(q.body.count)||1));if(![1,3,7,15,30,60,90,140,200,365,0].includes(d))return s.status(400).json({error:'Invalid duration'});const out=[],ins=db.prepare('INSERT INTO license_keys(key_value,duration_days,status,created_at,expires_at,note) VALUES(?,?,\'ACTIVE\',?,?,?)');db.transaction(()=>{for(let i=0;i<c;i++){let k;do{k='KC-'+(d?d+'D':'LIFE')+'-'+crypto.randomBytes(5).toString('hex').toUpperCase()}while(db.prepare('SELECT id FROM license_keys WHERE key_value=?').get(k));const now=new Date(),ex=d?new Date(now.getTime()+d*86400000).toISOString():null;const r=ins.run(k,d,now.toISOString(),ex,String(q.body.note||'').slice(0,120));out.push({id:r.lastInsertRowid,key_value:k,duration_days:d,status:'ACTIVE',created_at:now.toISOString(),expires_at:ex,note:q.body.note||''})}})();s.json(out)});
-app.patch('/api/keys/:id/status',auth,(q,s)=>{if(!['ACTIVE','BLOCKED'].includes(q.body.status))return s.status(400).json({error:'Invalid status'});const r=db.prepare('UPDATE license_keys SET status=? WHERE id=?').run(q.body.status,Number(q.params.id));s.status(r.changes?200:404).json(r.changes?{ok:true}:{error:'Not found'})});
-app.delete('/api/keys/:id',auth,(q,s)=>{const r=db.prepare('DELETE FROM license_keys WHERE id=?').run(Number(q.params.id));s.status(r.changes?200:404).json(r.changes?{ok:true}:{error:'Not found'})});
-app.get('/api/export',auth,(q,s)=>{const rows=db.prepare('SELECT key_value,duration_days,status,created_at,expires_at,device_id,note FROM license_keys').all(),e=v=>'"'+String(v??'').replace(/"/g,'""')+'"';s.setHeader('Content-Disposition','attachment; filename="keys.csv"');s.type('text/csv').send(['key,duration,status,created,expires,device,note',...rows.map(r=>Object.values(r).map(e).join(','))].join('
-'))});
-app.use(express.static(path.join(__dirname,'public')));app.get('*',(q,s)=>s.sendFile(path.join(__dirname,'public','index.html')));
-app.listen(process.env.PORT||3000,()=>console.log('Key Control admin started'));
+db.exec("CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);");
+db.exec("CREATE TABLE IF NOT EXISTS license_keys (id INTEGER PRIMARY KEY, key_value TEXT UNIQUE NOT NULL, duration_days INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at TEXT NOT NULL, expires_at TEXT, device_id TEXT, note TEXT DEFAULT '');");
+
+const username = process.env.ADMIN_USERNAME || 'admin';
+const password = process.env.ADMIN_PASSWORD;
+if (!password) {
+  console.error('ADMIN_PASSWORD is required');
+  process.exit(1);
+}
+const admin = db.prepare('SELECT id FROM admins ORDER BY id LIMIT 1').get();
+const passwordHash = bcrypt.hashSync(password, 12);
+if (admin) {
+  db.prepare('UPDATE admins SET username = ?, password_hash = ? WHERE id = ?').run(username, passwordHash, admin.id);
+} else {
+  db.prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)').run(username, passwordHash);
+}
+
+app.set('trust proxy', 1);
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(express.json({ limit: '20kb' }));
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'dev-secret-change-this',
+  resave: false,
+  saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 8 * 60 * 60 * 1000 }
+}));
+app.use('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 8 }));
+
+const auth = (req, res, next) => {
+  if (req.session && req.session.admin) return next();
+  return res.status(401).json({ error: 'Please log in again' });
+};
+
+app.post('/api/login', (req, res) => {
+  const account = db.prepare('SELECT * FROM admins WHERE username = ?').get(String(req.body.username || ''));
+  if (!account || !bcrypt.compareSync(String(req.body.password || ''), account.password_hash)) {
+    return res.status(401).json({ error: 'Wrong username or password' });
+  }
+  req.session.regenerate((err) => {
+    if (err) return res.status(500).json({ error: 'Login failed' });
+    req.session.admin = { id: account.id, username: account.username };
+    req.session.save((saveErr) => {
+      if (saveErr) return res.status(500).json({ error: 'Could not save login session' });
+      return res.json({ username: account.username });
+    });
+  });
+});
+
+app.post('/api/logout', auth, (req, res) => req.session.destroy(() => res.json({ ok: true })));
+app.get('/api/me', auth, (req, res) => res.json(req.session.admin));
+
+app.get('/api/stats', auth, (req, res) => {
+  const count = (sql, ...args) => db.prepare(sql).get(...args).n;
+  res.json({
+    total: count('SELECT count(*) AS n FROM license_keys'),
+    active: count("SELECT count(*) AS n FROM license_keys WHERE status = 'ACTIVE'"),
+    blocked: count("SELECT count(*) AS n FROM license_keys WHERE status = 'BLOCKED'"),
+    expired: count("SELECT count(*) AS n FROM license_keys WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at < ?", new Date().toISOString())
+  });
+});
+
+app.get('/api/keys', auth, (req, res) => {
+  const search = '%' + String(req.query.q || '').slice(0, 100) + '%';
+  res.json(db.prepare('SELECT * FROM license_keys WHERE key_value LIKE ? OR note LIKE ? ORDER BY id DESC LIMIT 500').all(search, search));
+});
+
+app.post('/api/keys', auth, (req, res) => {
+  const duration = Number(req.body.duration);
+  const quantity = Math.max(1, Math.min(100, Number(req.body.count) || 1));
+  if (![1, 3, 7, 15, 30, 60, 90, 140, 200, 365, 0].includes(duration)) {
+    return res.status(400).json({ error: 'Invalid duration' });
+  }
+  const insert = db.prepare("INSERT INTO license_keys (key_value, duration_days, status, created_at, expires_at, note) VALUES (?, ?, 'ACTIVE', ?, ?, ?)");
+  const created = [];
+  const makeKeys = db.transaction(() => {
+    for (let i = 0; i < quantity; i += 1) {
+      let key;
+      do {
+        key = 'KOS-' + (duration ? duration + 'D' : 'LIFE') + '-' + crypto.randomBytes(5).toString('hex').toUpperCase();
+      } while (db.prepare('SELECT id FROM license_keys WHERE key_value = ?').get(key));
+      const now = new Date();
+      const expires = duration ? new Date(now.getTime() + duration * 86400000).toISOString() : null;
+      const note = String(req.body.note || '').slice(0, 120);
+      const result = insert.run(key, duration, now.toISOString(), expires, note);
+      created.push({ id: result.lastInsertRowid, key_value: key, duration_days: duration, status: 'ACTIVE', created_at: now.toISOString(), expires_at: expires, note });
+    }
+  });
+  makeKeys();
+  res.json(created);
+});
+
+app.patch('/api/keys/:id/status', auth, (req, res) => {
+  if (!['ACTIVE', 'BLOCKED'].includes(req.body.status)) return res.status(400).json({ error: 'Invalid status' });
+  const result = db.prepare('UPDATE license_keys SET status = ? WHERE id = ?').run(req.body.status, Number(req.params.id));
+  return res.status(result.changes ? 200 : 404).json(result.changes ? { ok: true } : { error: 'Not found' });
+});
+
+app.delete('/api/keys/:id', auth, (req, res) => {
+  const result = db.prepare('DELETE FROM license_keys WHERE id = ?').run(Number(req.params.id));
+  return res.status(result.changes ? 200 : 404).json(result.changes ? { ok: true } : { error: 'Not found' });
+});
+
+app.get('/api/export', auth, (req, res) => {
+  const rows = db.prepare('SELECT key_value, duration_days, status, created_at, expires_at, device_id, note FROM license_keys ORDER BY id DESC').all();
+  const escapeCsv = (value) => '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+  const lines = ['key,duration,status,created,expires,device,note'];
+  for (const row of rows) lines.push(Object.values(row).map(escapeCsv).join(','));
+  res.setHeader('Content-Disposition', 'attachment; filename="keys.csv"');
+  res.type('text/csv').send(lines.join(String.fromCharCode(10)));
+});
+
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+const port = Number(process.env.PORT) || 3000;
+app.listen(port, () => console.log('KOS admin started on port ' + port));
