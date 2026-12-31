@@ -5,7 +5,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS admins(id INTEGER PRIMARY KEY,username TEXT 
 CREATE TABLE IF NOT EXISTS license_keys(id INTEGER PRIMARY KEY,key_value TEXT UNIQUE NOT NULL,duration_days INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',created_at TEXT NOT NULL,expires_at TEXT,device_id TEXT,note TEXT DEFAULT '');`);
 const username=process.env.ADMIN_USERNAME||'admin',password=process.env.ADMIN_PASSWORD;
 if(!password){console.error('ADMIN_PASSWORD is required');process.exit(1)}
-if(!db.prepare('SELECT id FROM admins WHERE username=?').get(username))db.prepare('INSERT INTO admins(username,password_hash) VALUES(?,?)').run(username,bcrypt.hashSync(password,12));
+const existingAdmin=db.prepare('SELECT id FROM admins ORDER BY id LIMIT 1').get();\nif(existingAdmin){db.prepare('UPDATE admins SET username=?,password_hash=? WHERE id=?').run(username,bcrypt.hashSync(password,12),existingAdmin.id)}else{db.prepare('INSERT INTO admins(username,password_hash) VALUES(?,?)').run(username,bcrypt.hashSync(password,12))}
 app.set('trust proxy',1); // Render terminates HTTPS at its proxy; trust it so secure session cookies are issued.\napp.use(helmet({contentSecurityPolicy:false}));app.use(express.json({limit:'20kb'}));
 app.use(session({secret:process.env.SESSION_SECRET||'dev-secret-change-this',resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:28800000}}));
 app.use('/api/login',rateLimit({windowMs:900000,limit:8}));
