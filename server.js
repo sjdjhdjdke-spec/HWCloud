@@ -88,7 +88,7 @@ app.post('/api/keys', auth, (req, res) => {
     for (let i = 0; i < quantity; i += 1) {
       let key;
       do {
-        key = 'KOS-' + (duration ? duration + 'D' : 'LIFE') + '-' + crypto.randomBytes(5).toString('hex').toUpperCase();
+        key = crypto.randomBytes(9).toString('hex').toUpperCase().match(/.{1,4}/g).join('-');
       } while (db.prepare('SELECT id FROM license_keys WHERE key_value = ?').get(key));
       const now = new Date();
       const expires = duration ? new Date(now.getTime() + duration * 86400000).toISOString() : null;
