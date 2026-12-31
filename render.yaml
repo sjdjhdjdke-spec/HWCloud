@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: key-control-admin
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_PATH
+        value: /var/data/keys.sqlite
+    disk:
+      name: key-control-data
+      mountPath: /var/data
+      sizeGB: 1
