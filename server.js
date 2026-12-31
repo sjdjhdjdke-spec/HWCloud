@@ -11,7 +11,10 @@ const app = express();
 const db = new Database(process.env.DATABASE_PATH || './keys.sqlite');
 db.pragma('journal_mode = WAL');
 db.exec("CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);");
-db.exec("CREATE TABLE IF NOT EXISTS license_keys (id INTEGER PRIMARY KEY, key_value TEXT UNIQUE NOT NULL, duration_days INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at TEXT NOT NULL, expires_at TEXT, device_id TEXT, note TEXT DEFAULT '');");
+db.exec("CREATE TABLE IF NOT EXISTS license_keys (id INTEGER PRIMARY KEY, key_value TEXT UNIQUE NOT NULL, duration_days INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at TEXT NOT NULL, expires_at TEXT, device_id TEXT, device_name TEXT, device_bound_at TEXT, note TEXT DEFAULT '');");
+const licenseColumns = db.prepare("PRAGMA table_info(license_keys)").all().map(column => column.name);
+if (!licenseColumns.includes('device_name')) db.exec("ALTER TABLE license_keys ADD COLUMN device_name TEXT");
+if (!licenseColumns.includes('device_bound_at')) db.exec("ALTER TABLE license_keys ADD COLUMN device_bound_at TEXT");
 
 const username = process.env.ADMIN_USERNAME || 'admin';
 const password = process.env.ADMIN_PASSWORD;
@@ -67,13 +70,32 @@ app.get('/api/stats', auth, (req, res) => {
     total: count('SELECT count(*) AS n FROM license_keys'),
     active: count("SELECT count(*) AS n FROM license_keys WHERE status = 'ACTIVE'"),
     blocked: count("SELECT count(*) AS n FROM license_keys WHERE status = 'BLOCKED'"),
-    expired: count("SELECT count(*) AS n FROM license_keys WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at < ?", new Date().toISOString())
+    expired: count("SELECT count(*) AS n FROM license_keys WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at < ?", new Date().toISOString()),
+    active_devices: count("SELECT count(DISTINCT device_id) AS n FROM license_keys WHERE status = 'ACTIVE' AND device_id IS NOT NULL AND (expires_at IS NULL OR expires_at >= ?)", new Date().toISOString())
   });
+});
+
+app.get('/api/devices', auth, (req, res) => {
+  const rows = db.prepare("SELECT key_value, device_id, device_name, device_bound_at, expires_at, status FROM license_keys WHERE device_id IS NOT NULL ORDER BY device_bound_at DESC").all();
+  res.json(rows);
+});
+
+app.post('/api/activate', (req, res) => {
+  const key = String(req.body.key || '').trim().toUpperCase();
+  const deviceId = String(req.body.device_id || '').trim().slice(0, 160);
+  const deviceName = String(req.body.device_name || 'Unknown device').trim().slice(0, 120);
+  if (!key || !deviceId) return res.status(400).json({ error: 'Key and device_id are required' });
+  const row = db.prepare('SELECT * FROM license_keys WHERE key_value = ?').get(key);
+  if (!row || row.status !== 'ACTIVE') return res.status(403).json({ error: 'Invalid or blocked key' });
+  if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return res.status(403).json({ error: 'Key expired' });
+  if (row.device_id && row.device_id !== deviceId) return res.status(409).json({ error: 'Key is already activated on another device' });
+  if (!row.device_id) db.prepare('UPDATE license_keys SET device_id = ?, device_name = ?, device_bound_at = ? WHERE id = ?').run(deviceId, deviceName, new Date().toISOString(), row.id);
+  return res.json({ ok: true, expires_at: row.expires_at, device_name: row.device_name || deviceName });
 });
 
 app.get('/api/keys', auth, (req, res) => {
   const search = '%' + String(req.query.q || '').slice(0, 100) + '%';
-  res.json(db.prepare('SELECT * FROM license_keys WHERE key_value LIKE ? OR note LIKE ? ORDER BY id DESC LIMIT 500').all(search, search));
+  res.json(db.prepare('SELECT * FROM license_keys WHERE key_value LIKE ? OR note LIKE ? OR device_name LIKE ? ORDER BY id DESC LIMIT 500').all(search, search, search));
 });
 
 app.post('/api/keys', auth, (req, res) => {
@@ -113,7 +135,7 @@ app.delete('/api/keys/:id', auth, (req, res) => {
 });
 
 app.get('/api/export', auth, (req, res) => {
-  const rows = db.prepare('SELECT key_value, duration_days, status, created_at, expires_at, device_id, note FROM license_keys ORDER BY id DESC').all();
+  const rows = db.prepare('SELECT key_value, duration_days, status, created_at, expires_at, device_id, device_name, device_bound_at, note FROM license_keys ORDER BY id DESC').all();
   const escapeCsv = (value) => '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
   const lines = ['key,duration,status,created,expires,device,note'];
   for (const row of rows) lines.push(Object.values(row).map(escapeCsv).join(','));
